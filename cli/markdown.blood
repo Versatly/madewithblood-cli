@@ -1,0 +1,288 @@
+namespace mwb
+
+// README dialect shared by the offline preview and the project renderer.
+// Never accept raw HTML. Only the selected media can become image sources.
+priv struct MdOutput {
+    html: str,
+    image_bytes: u64,
+    image_count: u64,
+}
+
+priv fn md_image(mut result: MdOutput, images: Vec<ShowImage>, path: str, alt: str) {
+    let start: u64 = if path.starts_with("./") { 2 } else { 0 }
+    for i in 0..images.len() {
+        if images[i].name != path[start..path.len()] { continue }
+        // Offline URLs contain the actual file. Limit amplification when the
+        // same file is referenced repeatedly in a short Markdown document.
+        let size = images[i].url.len()
+        if result.image_count >= 32 || size > 8001024 - result.image_bytes { break }
+        result.image_bytes += size
+        result.image_count += 1
+        let label = if alt == "" { images[i].name.clone() } else { alt.clone() }
+        result.html.push(show_picture(images[i], label, false))
+        return
+    }
+    result.html.push(show_escape(alt))
+}
+
+priv fn md_link(mut result: MdOutput, label: str, url: str) {
+    if show_link(url) {
+        result.html.push("<a rel=\"ugc nofollow noreferrer\" href=\"${show_escape(url)}\">${show_escape(label)}</a>")
+    } else {
+        result.html.push(show_escape(label))
+    }
+}
+
+// URL paths can contain balanced parentheses, as in a wiki article name.
+priv fn md_close(text: str, start: u64) -> u64 {
+    let nested: u64 = 0
+    for i in start..text.len() {
+        if text.byte(i) == 40 { nested += 1 }
+        if text.byte(i) == 41 {
+            if nested == 0 { return i }
+            nested -= 1
+        }
+    }
+    text.len()
+}
+
+// Return bytes consumed, or zero if the opening punctuation was literal.
+priv fn md_markup(mut result: MdOutput, images: Vec<ShowImage>, text: str, depth: u64) -> u64 {
+    let image = text.starts_with("![")
+    if image || text.starts_with("[") {
+        let start: u64 = if image { 2 } else { 1 }
+        let split = start
+        while split < text.len() && text.byte(split) != 93 {
+            if text.byte(split) == 91 { return 0 }
+            split += 1
+        }
+        if split + 2 > text.len() || text.byte(split + 1) != 40 { return 0 }
+        let end = md_close(text, split + 2)
+        if end == text.len() { return 0 }
+        let label = text[start..split].clone()
+        let path = text[split+2..end].clone().trim()
+        if image { md_image(mut result, images, path, label) }
+        else { md_link(mut result, label, path) }
+        return end + 1
+    }
+    if text.starts_with("<https://") {
+        let end = text.find(">") ?? text.len()
+        if end == text.len() { return 0 }
+        md_link(mut result, text[1..end].clone(), text[1..end].clone())
+        return end + 1
+    }
+    let double = text.starts_with("**") || text.starts_with("__") || text.starts_with("~~") || text.starts_with("``")
+    let width: u64 = if double { 2 } else { 1 }
+    let mark = text[0..width].clone()
+    let tag = match mark {
+        "*" => "em", "_" => "em", "**" => "strong", "__" => "strong",
+        "`" => "code", "``" => "code", "~~" => "s", _ => return 0,
+    }
+    let end = text.find_from(mark, width) ?? text.len()
+    if end == text.len() || end == width { return 0 }
+    let inner = text[width..end].clone()
+    if tag != "code" && (inner.starts_with(" ") || inner.ends_with(" ")) { return 0 }
+    result.html.push("<$tag>")
+    if tag == "code" || depth >= 4 { result.html.push(show_escape(inner)) }
+    else { md_inline(mut result, images, inner, depth + 1) }
+    result.html.push("</$tag>")
+    end + width
+}
+
+priv fn md_word(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn md_inline(mut result: MdOutput, images: Vec<ShowImage>, text: str, depth: u64) {
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < text.len() {
+        // Only slice at ASCII markers and known UTF-8 boundaries. Bounded
+        // lookahead keeps runs of unmatched brackets from rescanning the line.
+        let c = text.byte(i)
+        let underscore = c == 95 && (i == 0 || !md_word(text.byte(i - 1)))
+        if c == 33 || c == 91 || c == 60 || c == 42 || underscore || c == 96 || c == 126 {
+            if i > plain { result.html.push(show_escape(text[plain..i].clone())) }
+            let end = text.floor_char_boundary(std.num.min(i + 2048, text.len()))
+            let used = md_markup(mut result, images, text[i..end].clone(), depth)
+            plain = i + used
+            if used > 0 {
+                i = plain
+                continue
+            }
+        }
+        i += 1
+    }
+    if plain < text.len() { result.html.push(show_escape(text[plain..text.len()].clone())) }
+}
+
+priv fn md_cells(row: str) -> Vec<str> {
+    let first: u64 = if row.starts_with("|") { 1 } else { 0 }
+    let end = if row.len() > first && row.ends_with("|") { row.len() - 1 } else { row.len() }
+    row[first..end].clone().split("|")
+}
+
+priv fn md_alignment(line: str) -> Vec<str> {
+    let classes = Vec.new<str>()
+    for cell in md_cells(line) {
+        let marker = cell.trim()
+        let left = marker.starts_with(":")
+        let right = marker.ends_with(":")
+        let first: u64 = if left { 1 } else { 0 }
+        let end = if right { marker.len() - 1 } else { marker.len() }
+        if end <= first || marker[first..end].clone().replace("-", "") != "" { return [] }
+        if left && right { classes.push(" class=\"align-center\"") }
+        else if right { classes.push(" class=\"align-right\"") }
+        else { classes.push("") }
+    }
+    classes
+}
+
+priv fn md_row(mut result: MdOutput, images: Vec<ShowImage>, cells: Vec<str>, classes: Vec<str>, tag: str) {
+    result.html.push("<tr>")
+    // Never pad a sparse row out to the size of a potentially huge header.
+    for i in 0..std.num.min(cells.len(), classes.len()) {
+        result.html.push("<$tag${classes[i]}>")
+        md_inline(mut result, images, cells[i].trim(), 0)
+        result.html.push("</$tag>")
+    }
+    result.html.push("</tr>")
+}
+
+priv fn md_table(mut result: MdOutput, images: Vec<ShowImage>, lines: Vec<str>, start: u64) -> u64 {
+    let classes = md_alignment(lines[start+1].trim())
+    let header = md_cells(lines[start].trim())
+    if classes.len() == 0 || header.len() != classes.len() { return start }
+    result.html.push("<table><thead>")
+    md_row(mut result, images, header, classes, "th")
+    result.html.push("</thead><tbody>")
+    let i = start + 2
+    while i < lines.len() && lines[i].contains("|") {
+        md_row(mut result, images, md_cells(lines[i].trim()), classes, "td")
+        i += 1
+    }
+    result.html.push("</tbody></table>\n")
+    i
+}
+
+priv fn md_run(text: str, c: u8) -> u64 {
+    let i: u64 = 0
+    while i < text.len() && text.byte(i) == c { i += 1 }
+    i
+}
+
+priv fn md_numbered(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57 { i += 1 }
+    if i == 0 || i > 9 || i + 2 > line.len() { return 0 }
+    if (line.byte(i) == 46 || line.byte(i) == 41) && line.byte(i + 1) == 32 { return i + 2 }
+    0
+}
+
+priv fn markdown(source: str, images: Vec<ShowImage>) -> str {
+    let result = MdOutput { html: "", image_bytes: 0, image_count: 0 }
+    let lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let block = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let text = lines[i].trim()
+        i += 1
+        let hashes = md_run(text, 35)
+        let heading = hashes > 0 && hashes <= 6 && (hashes == text.len() || text.byte(hashes) == 32)
+        let fence = text.starts_with("```") || text.starts_with("~~~")
+        let rule = text.len() >= 3 && (md_run(text, 45) == text.len() || md_run(text, 42) == text.len() || md_run(text, 95) == text.len())
+        let table = text.contains("|") && i < lines.len() && lines[i].contains("|") && lines[i].contains("-")
+        let number = md_numbered(text)
+        let bullet = text.starts_with("- ") || text.starts_with("+ ") || text.starts_with("* ")
+        let tag = if text == "" || heading || fence || rule || table { "" }
+            else if number > 0 { "ol" } else if bullet { "ul" }
+            else if text.starts_with(">") { "blockquote" } else { "p" }
+        if block != "" && block != tag {
+            result.html.push("</$block>\n")
+            block = ""
+        }
+        if text == "" { continue }
+        if fence {
+            let count = md_run(text, text.byte(0))
+            result.html.push("<pre><code>")
+            while i < lines.len() {
+                let row = lines[i].trim()
+                let n = md_run(row, text.byte(0))
+                if n >= count && n == row.len() {
+                    i += 1
+                    break
+                }
+                result.html.push(show_escape(lines[i]))
+                result.html.push("\n")
+                i += 1
+            }
+            result.html.push("</code></pre>\n")
+            continue
+        }
+        if heading {
+            let level = std.num.min(hashes + 2, 6)
+            result.html.push("<h$level>")
+            md_inline(mut result, images, text[hashes..text.len()].clone().trim(), 0)
+            result.html.push("</h$level>\n")
+            continue
+        }
+        if rule {
+            result.html.push("<hr>\n")
+            continue
+        }
+        if table {
+            let end = md_table(mut result, images, lines, i - 1)
+            if end > i {
+                i = end
+                continue
+            }
+        }
+        if block == "" {
+            block = if tag == "" { "p" } else { tag.clone() }
+            result.html.push("<$block>")
+        } else { result.html.push("\n") }
+        if block == "ul" || block == "ol" {
+            let start = if bullet { 2 } else { number }
+            result.html.push("<li>")
+            md_inline(mut result, images, text[start..text.len()].clone(), 0)
+            result.html.push("</li>")
+        } else if block == "blockquote" {
+            md_inline(mut result, images, text[1..text.len()].clone().trim(), 0)
+        } else { md_inline(mut result, images, text, 0) }
+    }
+    if block != "" { result.html.push("</$block>\n") }
+    result.html
+}
+
+test "Markdown displays raw HTML and limits links and images" {
+    let images: Vec<ShowImage> = [ShowImage { name: "a.png", url: "/media/a.webp", width: 1, height: 1 }]
+    let html = markdown("# 🌕 **Hello**\n\n<script>\n[docs](https://example.org) [bad](http://example.org)\n![ok](./a.png) ![remote](https://example.org/b.png)", images)
+    assert html.contains("<h3>🌕 <strong>Hello</strong></h3>")
+    assert html.contains("&lt;script&gt;")
+    assert html.contains("href=\"https://example.org\"")
+    assert !html.contains("http://")
+    assert html.contains("src=\"/media/a.webp\"")
+    assert !html.contains("b.png")
+}
+
+test "Markdown block boundaries, table alignment and fenced literals" {
+    let html = markdown("1. One\n2. Two\n\nA|B\n---|---:\n1|2\n\n~~~sh\n**<test>**\n~~~", [])
+    assert html.contains("<ol><li>One</li>")
+    assert html.contains("<td class=\"align-right\">2</td>")
+    assert html.contains("<pre><code>**&lt;test&gt;**")
+}
+
+test "Markdown bounds repeated inline images" {
+    let images: Vec<ShowImage> = [ShowImage { name: "a.png", url: "/demo", width: 1, height: 1 }]
+    let source = ""
+    for i in 0..40 { source.push("![$i](a.png) ") }
+    let html = markdown(source, images)
+    assert html.split("<img ").len() == 33
+    assert html.contains("38 39")
+}
+
+test "Markdown leaves identifiers and literal code intact" {
+    let html = markdown("read_in_max _works_ `**text**` [wiki](https://example.org/Page_(tool))", [])
+    assert html.contains("read_in_max <em>works</em> <code>**text**</code>")
+    assert html.contains("href=\"https://example.org/Page_(tool)\"")
+}

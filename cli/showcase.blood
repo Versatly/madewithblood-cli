@@ -1,0 +1,100 @@
+namespace mwb
+
+// Shared by the CLI preview and the server renderer.
+@derive(std.Json)
+priv struct ShowImage {
+    name: str,
+    url: str,
+    width: u64 = 0,
+    height: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct ShowContent {
+    name: str,
+    cover: str = "",
+    screenshots: Vec<str> = [],
+    images: Vec<ShowImage> = [],
+    readme: str = "",
+    plain: bool = false,
+    curated: bool = false,
+}
+
+priv fn show_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn show_link(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() <= 8 { return false }
+    let authority = true
+    for i in 8..url.len() {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 || b == 92 { return false }
+        if b == 47 || b == 63 || b == 35 { authority = false }
+        if i == 8 && (!authority || b == 58) { return false }
+        if authority && b == 64 { return false }
+    }
+    true
+}
+
+priv fn show_picture(image: ShowImage, alt: str, eager: bool) -> str {
+    let html = "<img src=\"${show_escape(image.url)}\" alt=\"${show_escape(alt)}\""
+    if image.width > 0 && image.height > 0 {
+        html.push(" width=\"${image.width}\" height=\"${image.height}\"")
+    }
+    if eager { html.push(" fetchpriority=\"high\"") } else { html.push(" loading=\"lazy\"") }
+    html.push(" decoding=\"async\">")
+    html
+}
+
+priv fn show_slide(image: ShowImage, alt: str, cover: bool) -> str {
+    let kind = if cover { "project-cover" } else { "project-shot" }
+    let html = "<a class=\"$kind\" data-slide href=\"${show_escape(image.url)}\" aria-label=\"Enlarge ${show_escape(alt)}\">"
+    html.push(show_picture(image, alt, cover))
+    html.push("</a>")
+    html
+}
+
+priv fn show_content(data: ShowContent, online: bool) -> str {
+    let html = ""
+    let viewer = false
+    for image in data.images {
+        if image.name == data.cover {
+            html.push(show_slide(image, "${data.name} cover", true))
+            viewer = true
+            break
+        }
+    }
+    html.push("</section>")
+    let slides = ""
+    let total: u64 = 0
+    for file in data.screenshots {
+        for image in data.images {
+            if image.name != file { continue }
+            total += 1
+            let parts = file.split(".")
+            let label = std.text.join(parts.slice(0, parts.len() - 1), ".").replace("-", " ").replace("_", " ")
+            slides.push(show_slide(image, "${data.name} screenshot $total — $label", false))
+            break
+        }
+    }
+    if total > 0 {
+        html.push("<section class=\"project-gallery\" aria-label=\"Screenshots\"><h2>Screenshots <b>$total</b></h2><div>")
+        html.push(slides)
+        html.push("</div></section>")
+    }
+    if viewer || total > 0 {
+        html.push("<dialog class=\"project-viewer\" aria-label=\"Image viewer\"><img alt=\"\"><div>")
+        html.push("<button type=\"button\" data-prev aria-label=\"Previous image\">←</button><span aria-live=\"polite\"></span>")
+        html.push("<button type=\"button\" data-next aria-label=\"Next image\">→</button><button type=\"button\" data-close>Close ×</button></div></dialog>")
+        if online { html.push("<script defer src=\"/gallery.js\"></script>") }
+    }
+    if data.readme != "" {
+        let heading = if data.curated { "Editor notes" } else { "README" }
+        html.push("<section class=\"project-notes\"><h2>$heading</h2><div class=\"markdown\">")
+        if data.plain { html.push("<pre>${show_escape(data.readme)}</pre>") }
+        else { html.push(markdown(data.readme, data.images)) }
+        html.push("</div></section>")
+    }
+    html
+}

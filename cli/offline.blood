@@ -1,0 +1,36 @@
+namespace mwb
+
+// Render before writing the file. The page is readable with scripting disabled.
+priv fn preview_html(draft: Draft) -> str {
+    let project = draft.listing
+    let images = Vec.new<ShowImage>()
+    for file in draft.images {
+        let name = lower(file.name)
+        let mime = if name.ends_with(".png") { "png" } else if name.ends_with(".webp") { "webp" } else { "jpeg" }
+        let url = "data:image/$mime;base64,"
+        url.push(file.data)
+        images.push(ShowImage { name: file.name.clone(), url, width: 0, height: 0 })
+    }
+    let content = ShowContent {
+        name: project.name.clone(), cover: project.cover.clone(), screenshots: project.screenshots.clone(),
+        images, readme: draft.readme.clone(), plain: lower(project.readme).ends_with(".txt"), curated: false,
+    }
+    let title = show_escape(project.name)
+    let html = "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    html.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src data:; script-src data:; img-src data:; font-src data:; base-uri 'none'\">")
+    html.push("<title>$title · Local preview</title><link rel='stylesheet' href='data:text/css;base64,")
+    html.push(preview_styles())
+    html.push("'><body><header><nav><span class='brand'>Made with Blood</span><span>Local preview</span></nav></header>")
+    html.push("<main><section class='intro project-intro'><div class='project-copy'>")
+    html.push(draft.icon.art)
+    html.push("<span class='author'>/p/you/${project.slug}</span><h1>$title</h1><p>${show_escape(project.description)}</p><div class='tags'>")
+    for tag in project.tags { html.push("<a>$tag</a>") }
+    html.push("</div><div class='actions'><a class='btn' rel='noreferrer' href='${show_escape(project.repo)}'>Repository ↗</a>")
+    if project.demo != "" { html.push("<a class='live' rel='noreferrer' href='${show_escape(project.demo)}'>Live demo ↗</a>") }
+    html.push("</div></div>")
+    html.push(show_content(content, false))
+    html.push("</main>")
+    if draft.images.len() > 0 { html.push("<script src='data:text/javascript;base64,${preview_dialog()}'></script>") }
+    html.push("<footer><details><summary>Third-party notices</summary><pre>${show_escape(preview_notices())}</pre></details></footer></body></html>")
+    html
+}

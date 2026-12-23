@@ -1,7 +1,0 @@
-{
-  "name": "mwb-preview-build",
-  "private": true,
-  "type": "module",
-  "scripts": { "preview:check": "node tools/embed-preview.mjs --check" },
-  "devDependencies": { "esbuild": "0.28.2", "markdown-it": "15.2.1" }
-}

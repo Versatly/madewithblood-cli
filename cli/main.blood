@@ -1,7 +1,7 @@
 namespace mwb
 
 priv fn help() -> str {
-    "Made with Blood · native CLI 2.3.0\n\n  mwb login [--stdin]   Authenticate with a Made with Blood token\n  mwb init              Create mwb.json without overwriting a listing\n  mwb preview           Write mwb-preview.html offline, or use --output FILE.html\n  mwb publish           Publish or replace this listing\n  mwb bench --help      Time a program or submit Wasm for verification\n  mwb race BOARD        See verified results. Add --replay to animate\n  mwb logout            Remove your local token\n\nmwb init --name NAME --description TEXT --repo URL [--slug ID]\n         [--demo URL] [--tags cli,tools] [--readme README.md] [--icon icon.mwb]\n         [--cover hero.png] [--screenshots one.jpg,two.webp]\nImages must be PNG, JPEG or WebP files in this directory. Up to 6 screenshots, 3 MB total including cover.\n"
+    "Made with Blood · native CLI 2.3.1\n\n  mwb login [--stdin]   Authenticate with a Made with Blood token\n  mwb init              Create mwb.json without overwriting a listing\n  mwb preview           Write mwb-preview.html offline, or use --output FILE.html\n  mwb publish           Publish or replace this listing\n  mwb bench --help      Time a program or submit Wasm for verification\n  mwb race BOARD        See verified results. Add --replay to animate\n  mwb logout            Remove your local token\n\nmwb init --name NAME --description TEXT --repo URL [--slug ID]\n         [--demo URL] [--tags cli,tools] [--readme README.md] [--icon icon.mwb]\n         [--cover hero.png] [--screenshots one.jpg,two.webp]\nImages must be PNG, JPEG or WebP files in this directory. Up to 6 screenshots, 3 MB total including cover.\n"
 }
 
 priv fn out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -108,7 +108,7 @@ priv fn preview(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.
     let path = if args.len() == 1 { "mwb-preview.html" }
         else if args.len() == 3 && args[1] == "--output" && lower(args[2]).ends_with(".html") { args[2].clone() }
         else { fail Problem { message: "Usage: mwb preview [--output FILE.html]" } }
-    new_file(path, preview_html(payload()?)) catch {
+    new_file(path, preview_html(load_draft()?)) catch {
         std.sys.IoError { kind: .Exists, .. } => fail Problem { message: "Preview already exists. Use mwb preview --output FILE.html with a new filename." }
         _ => ?
     }
@@ -142,7 +142,7 @@ priv fn run() needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Env, std.s
     if (!piped && args.len() != 1) || (op != "login" && op != "logout" && op != "publish") { fail Problem { message: help() } }
     let origin = origin_for(std.sys.Env.var("MWB_URL") ?? "")?
     if op == "publish" {
-        let json = payload()?
+        let json = payload(load_draft()?)
         let token = site_token(origin)?
         let result = request("$origin/api/projects",token,json)?
         let url = response_field(result, "url")

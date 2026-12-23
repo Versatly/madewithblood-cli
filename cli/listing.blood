@@ -16,59 +16,6 @@ priv struct Listing {
     screenshots: Vec<str> = [],
 }
 
-priv fn lower(s: str) -> str {
-    let bytes = std.bytes.Bytes.new()
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        bytes.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
-    }
-    bytes.to_str() ?? s.clone()
-}
-
-priv fn slugify(name: str) -> str {
-    let s = lower(name)
-    let bytes = std.bytes.Bytes.new()
-    let dash = false
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
-            if dash && bytes.len() > 0 {
-                if bytes.len() >= 63 { break }
-                bytes.push_byte(45)
-            }
-            bytes.push_byte(c)
-            dash = false
-            if bytes.len() >= 64 { break }
-        } else { dash = true }
-    }
-    bytes.to_str() ?? ""
-}
-
-// Same units as the public API, including non-BMP README text.
-priv fn units(s: str) -> u64 {
-    let n: u64 = 0
-    for c in s.chars() {
-        n += 1
-        if c > 65535 { n += 1 }
-    }
-    n
-}
-
-priv fn valid_link(value: str) -> bool {
-    if !value.starts_with("https://") || units(value) > 500 || value.contains("\\") { return false }
-    if value.len() <= 8 || value.byte(8) == 58 { return false }
-    for i in 8..value.len() {
-        let b = value.byte(i)
-        if b == 64 { return false }
-        if b == 47 || b == 63 || b == 35 {
-            if i == 8 { return false }
-            break
-        }
-    }
-    for c in value.chars() { if c <= 32 || c == 127 { return false } }
-    true
-}
-
 priv fn validate(data: Listing) fails { Problem } {
     if data.slug == "" || data.slug != slugify(data.slug) {
         fail Problem { message: "Use lowercase letters, digits and single hyphens in slug (max 64)." }
@@ -140,12 +87,18 @@ priv fn image_header(name: str, b: [u8]) -> bool {
     b[0] == 255 && b[1] == 216 && b[2] == 255
 }
 
-priv fn append_images(mut json: str, data: Listing) needs { std.sys.Fs } fails { Problem } {
-    json.push(",\"cover\":")
-    json.push(std.json.encode(data.cover))
-    json.push(",\"screenshots\":")
-    json.push(std.json.encode(data.screenshots))
-    json.push(",\"images\":[")
+@derive(std.Json)
+priv struct Attachment { name: str, data: str }
+
+priv struct Draft {
+    listing: Listing,
+    readme: str,
+    icon: Drawing,
+    images: Vec<Attachment>,
+}
+
+priv fn attachments(data: Listing) -> Vec<Attachment> needs { std.sys.Fs } fails { Problem } {
+    let images = Vec.new<Attachment>()
     let files = data.screenshots.clone()
     if data.cover != "" && !files.contains(data.cover) { files.push(data.cover.clone()) }
     let remaining: u64 = 3000000
@@ -156,14 +109,11 @@ priv fn append_images(mut json: str, data: Listing) needs { std.sys.Fs } fails {
         }
         if !image_header(file, bytes) { fail Problem { message: "Invalid image header for $file." } }
         remaining -= bytes.len()
-        if i > 0 { json.push(",") }
-        json.push("{\"name\":")
-        json.push(std.json.encode(file))
-        json.push(",\"data\":\"")
-        std.enc.push_base64(mut json, bytes, bytes.len(), .Standard)
-        json.push("\"}")
+        let encoded = ""
+        std.enc.push_base64(mut encoded, bytes, bytes.len(), .Standard)
+        images.push(Attachment { name: file.clone(), data: encoded })
     }
-    json.push("]")
+    images
 }
 
 priv fn read_file(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
@@ -171,12 +121,22 @@ priv fn read_file(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std
     bytes.to_str() catch { std.Malformed { .. } => fail Problem { message: "$path must be UTF-8." } }
 }
 
-priv fn payload() -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn load_draft() -> Draft needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     let text = read_file("mwb.json", 65536)?
     let data: Listing = std.json.decode<Listing>(text) catch {
         std.json.Bad { .. } => fail Problem { message: "Invalid mwb.json. Check the required fields and their types." }
     }
     validate(data)?
+    let readme = if data.readme == "" { "" } else { read_file(data.readme, 256000)? }
+    if units(readme) > 64000 { fail Problem { message: "README exceeds 64,000 characters." } }
+    let icon = draw_icon(if data.icon == "" { "" } else { read_file(data.icon, 1024)? })
+    if icon.problem != "" { fail Problem { message: icon.problem.clone() } }
+    let images = attachments(data)?
+    Draft { listing: data, readme, icon, images }
+}
+
+priv fn payload(draft: Draft) -> str {
+    let data = draft.listing
     let json = "{\"slug\":"
     json.push(std.json.encode(data.slug))
     json.push(",\"name\":")
@@ -194,17 +154,19 @@ priv fn payload() -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem }
         json.push(std.json.encode(data.demo))
     }
     if data.readme != "" {
-        let contents = read_file(data.readme, 256000)?
-        if units(contents) > 64000 { fail Problem { message: "README exceeds 64,000 characters." } }
         json.push(",\"readme\":")
-        json.push(std.json.encode(contents))
+        json.push(std.json.encode(draft.readme))
     }
     if data.icon != "" {
-        let drawing = read_file(data.icon, 1024)?
         json.push(",\"icon\":")
-        json.push(std.json.encode(drawing))
+        json.push(std.json.encode(draft.icon.code))
     }
-    append_images(mut json, data)?
+    json.push(",\"cover\":")
+    json.push(std.json.encode(data.cover))
+    json.push(",\"screenshots\":")
+    json.push(std.json.encode(data.screenshots))
+    json.push(",\"images\":")
+    json.push(std.json.encode(draft.images))
     json.push("}")
     json
 }

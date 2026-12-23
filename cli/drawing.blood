@@ -1,0 +1,91 @@
+namespace mwb
+
+// Shared by the native CLI, the page renderer and the form's Wasm module.
+// A failed command discards the entire drawing, including earlier valid lines.
+priv struct Drawing {
+    art: str,
+    code: str,
+    problem: str,
+}
+
+priv fn icon_error(problem: str) -> Drawing {
+    Drawing { art: "", code: "", problem: problem.clone() }
+}
+
+// 999 is outside every coordinate range. Accept exactly one or two digits.
+priv fn icon_coord(token: str) -> u64 {
+    if token.len() == 0 || token.len() > 2 { return 999 }
+    let n: u64 = 0
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if c < 48 || c > 57 { return 999 }
+        n = n * 10 + (c.to_u64() - 48)
+    }
+    n
+}
+
+priv fn draw_icon(source: str) -> Drawing {
+    let limit = "Invalid icon. Use at most 1024 ASCII bytes."
+    if source.len() > 1024 { return icon_error(limit) }
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c > 126 { return icon_error(limit) }
+    }
+    let rows = source.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").split("\n")
+    let commands: Vec<str> = []
+    let art = "<svg aria-hidden='true' class='print custom' viewBox='0 0 96 80' fill='none' stroke-linecap='round' stroke-linejoin='round'>"
+    for i in 0..rows.len() {
+        let fields: Vec<str> = []
+        for token in rows[i].split(" ") {
+            if token != "" { fields.push(token.clone()) }
+        }
+        if fields.len() == 0 { continue }
+        if commands.len() >= 32 { return icon_error("Invalid icon. Use at most 32 shapes.") }
+        let invalid = "Invalid icon on line ${i + 1}"
+        if fields.len() != 5 && fields.len() != 6 { return icon_error(invalid) }
+        let shape = fields[0]
+        let paint = fields[fields.len() - 1]
+        if paint != "red" && paint != "white" { return icon_error(invalid) }
+        let color = if paint == "red" { "#ff3045" } else { "#fff4ee" }
+        let x = icon_coord(fields[1])
+        let y = icon_coord(fields[2])
+        let a = icon_coord(fields[3])
+        if x > 96 || y > 80 || a > 96 { return icon_error(invalid) }
+        if fields.len() == 5 {
+            if a == 0 || x < a || y < a || x + a > 96 || y + a > 80 { return icon_error(invalid) }
+            if shape == "circle" {
+                art.push("<circle cx='$x' cy='$y' r='$a' stroke='$color'/>")
+            } else if shape == "dot" {
+                art.push("<circle cx='$x' cy='$y' r='$a' fill='$color'/>")
+            } else { return icon_error(invalid) }
+            commands.push("$shape $x $y $a $paint")
+        } else {
+            let b = icon_coord(fields[4])
+            if b > 80 { return icon_error(invalid) }
+            if shape == "line" {
+                if x == a && y == b { return icon_error(invalid) }
+                art.push("<line x1='$x' y1='$y' x2='$a' y2='$b' stroke='$color'/>")
+            } else if shape == "rect" {
+                if a == 0 || b == 0 || x + a > 96 || y + b > 80 { return icon_error(invalid) }
+                art.push("<rect x='$x' y='$y' width='$a' height='$b' stroke='$color'/>")
+            } else { return icon_error(invalid) }
+            commands.push("$shape $x $y $a $b $paint")
+        }
+    }
+    if commands.len() == 0 { return Drawing { art: "", code: "", problem: "" } }
+    art.push("</svg>")
+    Drawing { art: art, code: std.text.join(commands, "\n"), problem: "" }
+}
+
+test "drawings normalize whitespace and fail atomically with source line numbers" {
+    let icon = draw_icon(" \r\n\tdot 04  04 1 red\rline 0 0 96 80 white ")
+    assert icon.code == "dot 4 4 1 red\nline 0 0 96 80 white"
+    assert icon.art.contains("<circle cx='4' cy='4' r='1' fill='#ff3045'/>")
+    assert draw_icon(icon.code).art == icon.art
+    let bad = draw_icon("dot 4 4 1 red\r\n\r\nrect 90 75 10 10 red")
+    assert bad.problem == "Invalid icon on line 3"
+    assert bad.art == "" && bad.code == ""
+    assert draw_icon("  \t\n").art == ""
+    assert draw_icon("dot 4 4 +1 red").problem != ""
+    assert draw_icon("dot 4 4 1 red\0").problem != ""
+}

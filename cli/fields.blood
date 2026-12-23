@@ -1,0 +1,54 @@
+namespace mwb
+
+priv fn lower(s: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        bytes.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    bytes.to_str() ?? s.clone()
+}
+
+priv fn slugify(name: str) -> str {
+    let s = lower(name)
+    let bytes = std.bytes.Bytes.new()
+    let dash = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+            if dash && bytes.len() > 0 {
+                if bytes.len() >= 63 { break }
+                bytes.push_byte(45)
+            }
+            bytes.push_byte(c)
+            dash = false
+            if bytes.len() >= 64 { break }
+        } else { dash = true }
+    }
+    bytes.to_str() ?? ""
+}
+
+// Same units as the public API, including non-BMP README text.
+priv fn units(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        n += 1
+        if c > 65535 { n += 1 }
+    }
+    n
+}
+
+priv fn valid_link(value: str) -> bool {
+    if !value.starts_with("https://") || units(value) > 500 || value.contains("\\") { return false }
+    if value.len() <= 8 || value.byte(8) == 58 { return false }
+    for i in 8..value.len() {
+        let b = value.byte(i)
+        if b == 64 { return false }
+        if b == 47 || b == 63 || b == 35 {
+            if i == 8 { return false }
+            break
+        }
+    }
+    for c in value.chars() { if c <= 32 || c == 127 { return false } }
+    true
+}
