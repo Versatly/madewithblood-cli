@@ -2,3 +2,5 @@ cli/.blood/
 cli/bin/
 cli/mwb-dev*
 .env*
+node_modules/
+mwb-preview.html

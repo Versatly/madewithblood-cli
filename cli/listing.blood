@@ -12,6 +12,8 @@ priv struct Listing {
     tags: Vec<str> = [],
     readme: str = "",
     icon: str = "",
+    cover: str = "",
+    screenshots: Vec<str> = [],
 }
 
 priv fn lower(s: str) -> str {
@@ -102,6 +104,66 @@ priv fn validate(data: Listing) fails { Problem } {
             fail Problem { message: "Use a Markdown or text filename in the current directory for readme." }
         }
     }
+    if data.cover != "" { validate_image_name(data.cover)? }
+    if data.screenshots.len() > 6 { fail Problem { message: "Choose up to six screenshots." } }
+    let seen = Set.new<str>()
+    for file in data.screenshots {
+        validate_image_name(file)?
+        if !seen.insert(file.clone()) { fail Problem { message: "Duplicate screenshot: $file" } }
+    }
+}
+
+priv fn validate_image_name(name: str) fails { Problem } {
+    let file = lower(name)
+    let valid = file.len() <= 120 && !file.starts_with(".") &&
+        (file.ends_with(".png") || file.ends_with(".jpg") || file.ends_with(".jpeg") || file.ends_with(".webp"))
+    for c in file.chars() {
+        if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95) { valid = false }
+    }
+    if !valid {
+        fail Problem { message: "Choose a PNG, JPEG or WebP filename in this directory (letters, digits, dots, hyphens and underscores, up to 120 characters)." }
+    }
+}
+
+// Catch mismatched local files before sending anything. The server decodes the image.
+priv fn image_header(name: str, b: [u8]) -> bool {
+    if b.len() < 12 { return false }
+    let file = lower(name)
+    if file.ends_with(".png") {
+        return b[0] == 137 && b[1] == 80 && b[2] == 78 && b[3] == 71 &&
+            b[4] == 13 && b[5] == 10 && b[6] == 26 && b[7] == 10
+    }
+    if file.ends_with(".webp") {
+        return b[0] == 82 && b[1] == 73 && b[2] == 70 && b[3] == 70 &&
+            b[8] == 87 && b[9] == 69 && b[10] == 66 && b[11] == 80
+    }
+    b[0] == 255 && b[1] == 216 && b[2] == 255
+}
+
+priv fn append_images(mut json: str, data: Listing) needs { std.sys.Fs } fails { Problem } {
+    json.push(",\"cover\":")
+    json.push(std.json.encode(data.cover))
+    json.push(",\"screenshots\":")
+    json.push(std.json.encode(data.screenshots))
+    json.push(",\"images\":[")
+    let files = data.screenshots.clone()
+    if data.cover != "" && !files.contains(data.cover) { files.push(data.cover.clone()) }
+    let remaining: u64 = 3000000
+    for i in 0..files.len() {
+        let file = files[i]
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, remaining) catch {
+            std.sys.IoError { .. } => fail Problem { message: "Cannot read $file. Use regular files up to 3 MB total, without symbolic links." }
+        }
+        if !image_header(file, bytes) { fail Problem { message: "Invalid image header for $file." } }
+        remaining -= bytes.len()
+        if i > 0 { json.push(",") }
+        json.push("{\"name\":")
+        json.push(std.json.encode(file))
+        json.push(",\"data\":\"")
+        std.enc.push_base64(mut json, bytes, bytes.len(), .Standard)
+        json.push("\"}")
+    }
+    json.push("]")
 }
 
 priv fn read_file(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
@@ -125,6 +187,8 @@ priv fn payload() -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem }
     json.push(std.json.encode(data.repo))
     json.push(",\"tags\":")
     json.push(std.json.encode(data.tags))
+    let format = if lower(data.readme).ends_with(".txt") { "text" } else { "markdown" }
+    json.push(",\"readmeFormat\":\"$format\"")
     if data.demo != "" {
         json.push(",\"demo\":")
         json.push(std.json.encode(data.demo))
@@ -140,6 +204,7 @@ priv fn payload() -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem }
         json.push(",\"icon\":")
         json.push(std.json.encode(drawing))
     }
+    append_images(mut json, data)?
     json.push("}")
     json
 }
@@ -149,4 +214,14 @@ test "slug and validation" {
     assert valid_link("https://example.org/tool")
     assert !valid_link("https://secret@example.org/tool")
     assert units("🐈") == 2
+}
+
+test "image files stay in the current directory" {
+    for name in ["cover.png", "screen-01.JPEG", "hero.webp", "demo.jpg"] { validate_image_name(name)? }
+    for name in ["../cover.png", "docs\\screen.jpg", "data:image.png", ".private.png", "sample.svg"] {
+        assert (try validate_image_name(name)).is_err()
+    }
+    assert image_header("demo.webp", "RIFF0000WEBP")
+    assert !image_header("demo.png", "RIFF0000WEBP")
+    assert !image_header("demo.jpg", "")
 }

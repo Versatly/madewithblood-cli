@@ -1,7 +1,7 @@
 namespace mwb
 
 priv fn help() -> str {
-    "Made with Blood · native CLI 2.2.0\n\n  mwb login [--stdin]   Authenticate with a Made with Blood token\n  mwb init              Create mwb.json without overwriting a listing\n  mwb publish           Publish or replace this listing\n  mwb bench --help      Time a program or submit Wasm for verification\n  mwb race BOARD        See verified results. Add --replay to animate\n  mwb logout            Remove your local token\n\nmwb init --name NAME --description TEXT --repo URL [--slug ID]\n         [--demo URL] [--tags cli,tools] [--readme README.md] [--icon icon.mwb]\n"
+    "Made with Blood · native CLI 2.3.0\n\n  mwb login [--stdin]   Authenticate with a Made with Blood token\n  mwb init              Create mwb.json without overwriting a listing\n  mwb preview           Write mwb-preview.html offline, or use --output FILE.html\n  mwb publish           Publish or replace this listing\n  mwb bench --help      Time a program or submit Wasm for verification\n  mwb race BOARD        See verified results. Add --replay to animate\n  mwb logout            Remove your local token\n\nmwb init --name NAME --description TEXT --repo URL [--slug ID]\n         [--demo URL] [--tags cli,tools] [--readme README.md] [--icon icon.mwb]\n         [--cover hero.png] [--screenshots one.jpg,two.webp]\nImages must be PNG, JPEG or WebP files in this directory. Up to 6 screenshots, 3 MB total including cover.\n"
 }
 
 priv fn out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -63,7 +63,7 @@ priv fn init(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
         if !raw.starts_with("--") || at < 3 { fail Problem { message: "Expected --flag value." } }
         let key = raw[2..at].clone()
         let supported = false
-        for flag in ["slug","name","description","repo","demo","tags","readme","icon"] {
+        for flag in ["slug","name","description","repo","demo","tags","readme","icon","cover","screenshots"] {
             if flag == key { supported = true }
         }
         if !supported {
@@ -87,15 +87,32 @@ priv fn init(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
     let raw_tags = option(values,"tags","",interactive)?
     let readme = option(values,"readme","",interactive)?
     let icon = option(values,"icon","",interactive)?
+    let cover = option(values,"cover","",interactive)?
+    let raw_screens = option(values,"screenshots","",interactive)?
+    let screenshots = Vec.new<str>()
+    if raw_screens != "" {
+        for file in raw_screens.split(",") { screenshots.push(file.trim().clone()) }
+    }
     let tags = Vec.new<str>()
     for tag in raw_tags.split(",") {
         if tag.trim() != "" { tags.push(lower(tag.trim())) }
     }
-    let listing = Listing { slug, name, description, repo, demo, tags, readme, icon }
+    let listing = Listing { slug, name, description, repo, demo, tags, readme, icon, cover, screenshots }
     validate(listing)?
     let text = std.json.encode_pretty(listing)
     new_file("mwb.json", "$text\n")?
-    out("Review mwb.json and the selected public files, then run mwb publish.\n")?
+    out("Run mwb preview to review the public listing offline, then mwb publish to share it.\n")?
+}
+
+priv fn preview(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let path = if args.len() == 1 { "mwb-preview.html" }
+        else if args.len() == 3 && args[1] == "--output" && lower(args[2]).ends_with(".html") { args[2].clone() }
+        else { fail Problem { message: "Usage: mwb preview [--output FILE.html]" } }
+    new_file(path, preview_html(payload()?)) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Problem { message: "Preview already exists. Use mwb preview --output FILE.html with a new filename." }
+        _ => ?
+    }
+    out("Open $path to preview your listing. Nothing was uploaded.\n")?
 }
 
 priv fn browser(url: str) needs { std.sys.Process, std.sys.Stdio } {
@@ -117,6 +134,7 @@ priv fn run() needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Env, std.s
     if args.len() == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" { return out(help())? }
     let op = args[0]
     if op == "init" { return init(args)? }
+    if op == "preview" { return preview(args)? }
     if op == "bench" { return bench(args)? }
     if op == "race" { return race(args)? }
     if op == "pulse" { return out("   __/\\__    __/\\__    __/\\__\n  72 bpm · still compiling\n")? }

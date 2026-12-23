@@ -1,12 +1,12 @@
 {
   "name": "madewithblood-cli",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Versatly/madewithblood-cli.git", "directory": "cli" },
   "private": true,
   "description": "Publish a Blood project to the Made with Blood community directory",
   "type": "module",
   "bin": { "mwb": "mwb" },
-  "files": ["mwb", "bin/", "SHA256SUMS"],
+  "files": ["mwb", "bin/", "SHA256SUMS", "THIRD_PARTY_NOTICES.txt"],
   "scripts": { "test": "node --test test.mjs" }
 }

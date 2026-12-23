@@ -2,15 +2,15 @@
 
 [MIT license](https://github.com/Versatly/madewithblood-cli/blob/main/LICENSE) · [Submit in your browser](https://madewithblood.com/account) · [Releases](https://github.com/Versatly/madewithblood-cli/releases)
 
-The MIT license covers this CLI and its build scripts, including the [v2.2.0 source](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0). The web service is separate. You can publish and edit listings or submit benchmark results directly from your browser without installing the CLI.
+The MIT license covers this CLI and its build scripts, including the [v2.3.0 source](https://github.com/Versatly/madewithblood-cli/tree/v2.3.0). The web service is separate. You can publish and edit listings or submit benchmark results directly from your browser without installing the CLI.
 
 Publish projects and race on [Made with Blood](https://madewithblood.com), an independent community directory. The CLI is written in Blood and uses system curl for HTTPS. The native binaries run without Node, npm or a Blood toolchain.
 
-[Read the Blood source](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0/cli) · [Review the build scripts](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0/tools/cross) · [See the tests](https://github.com/Versatly/madewithblood-cli/blob/v2.2.0/cli/test.mjs)
+[Read the Blood source](https://github.com/Versatly/madewithblood-cli/tree/v2.3.0/cli) · [Review the build scripts](https://github.com/Versatly/madewithblood-cli/tree/v2.3.0/tools/cross) · [See the tests](https://github.com/Versatly/madewithblood-cli/blob/v2.3.0/cli/test.mjs)
 
 ## Download and verify
 
-Choose one binary from [GitHub Releases v2.2.0](https://github.com/Versatly/madewithblood-cli/releases/tag/v2.2.0). Keep its original name until you verify it. No installer or administrator access is needed.
+Choose one binary from [GitHub Releases v2.3.0](https://github.com/Versatly/madewithblood-cli/releases/tag/v2.3.0). Keep its original name until you verify it. No installer or administrator access is needed.
 
 | Platform | File |
 | --- | --- |
@@ -20,13 +20,13 @@ Choose one binary from [GitHub Releases v2.2.0](https://github.com/Versatly/made
 | Linux ARM64 | mwb-linux-arm64 |
 | Windows x64 | mwb-windows-x64.exe |
 
-Compare the full SHA-256 of your file with its entry in [SHA256SUMS at the release tag](https://github.com/Versatly/madewithblood-cli/blob/v2.2.0/SHA256SUMS). Stop if they differ. Run `sha256sum mwb-linux-x64` on Linux, `shasum -a 256 mwb-macos-arm64` on macOS or `Get-FileHash .\mwb-windows-x64.exe -Algorithm SHA256` in PowerShell, substituting the file you chose.
+Compare the full SHA-256 of your file with its entry in [SHA256SUMS at the release tag](https://github.com/Versatly/madewithblood-cli/blob/v2.3.0/SHA256SUMS). Stop if they differ. Run `sha256sum mwb-linux-x64` on Linux, `shasum -a 256 mwb-macos-arm64` on macOS or `Get-FileHash .\mwb-windows-x64.exe -Algorithm SHA256` in PowerShell, substituting the file you chose.
 
 With a recent GitHub CLI, you can also check GitHub’s release attestation before installing. For example, on Linux x64 in a fresh directory:
 
 ```sh
-gh release download v2.2.0 -R Versatly/madewithblood-cli -p mwb-linux-x64
-gh release verify-asset v2.2.0 mwb-linux-x64 -R Versatly/madewithblood-cli
+gh release download v2.3.0 -R Versatly/madewithblood-cli -p mwb-linux-x64
+gh release verify-asset v2.3.0 mwb-linux-x64 -R Versatly/madewithblood-cli
 ```
 
 After verification, install the file as `mwb` in a directory on your PATH. On Linux or macOS, substitute the filename for your machine.
@@ -41,14 +41,16 @@ On Windows, rename the verified file to `mwb.exe` and move it into a folder on y
 
 ## Build from source
 
-With Blood 0.0.19 and a compatible C toolchain, build the tagged source for your host. See the [cross-compilation guide](https://github.com/Versatly/madewithblood-cli/blob/v2.2.0/tools/cross/README.md) for the release toolchains.
+With Blood 0.0.19 and a compatible C toolchain, build the tagged source for your host. See the [cross-compilation guide](https://github.com/Versatly/madewithblood-cli/blob/v2.3.0/tools/cross/README.md) for the release toolchains.
 
 ```sh
-git clone --branch v2.2.0 --depth 1 https://github.com/Versatly/madewithblood-cli.git
+git clone --branch v2.3.0 --depth 1 https://github.com/Versatly/madewithblood-cli.git
 cd madewithblood-cli/cli
 blood check && blood test && blood build --release -o mwb-dev
 ./mwb-dev --help
 ```
+
+The CLI embeds a browser preview generated from the checked-in JavaScript and styles. The generated Blood file is included. To refresh it after changing the preview, run `npm ci` and `node tools/embed-preview.mjs` at the repository root before compiling. The third-party licenses are in `cli/THIRD_PARTY_NOTICES.txt` and in the preview footer.
 
 ## Publish a listing
 
@@ -58,6 +60,7 @@ Run these commands inside your project directory.
 mwb --help
 mwb login
 mwb init
+mwb preview
 mwb publish
 ```
 
@@ -81,11 +84,30 @@ Edit `mwb.json` and run `mwb publish` again. Keep the slug unchanged to replace 
   "repo": "https://github.com/yourname/red-ink",
   "demo": "https://example.org/",
   "tags": ["cli", "tools"],
-  "readme": "README.md"
+  "readme": "README.md",
+  "cover": "workspace.webp",
+  "screenshots": ["before.png", "after.png"]
 }
 ```
 
 Review everything before publishing. The fields and referenced README contents become public. Demo, tags and README are optional. Use HTTPS URLs. The README must be a regular Markdown or text file in the current directory with up to 64,000 characters. No source archive or Git history is sent.
+
+## Images and offline preview
+
+Place the images beside `mwb.json`. Choose a cover that shows the project in use. The gallery follows the order of `screenshots`. To configure a new project in one command, use the following example with your own files.
+
+```sh
+mwb init --name "Red Ink" --description "A formatter for Blood" --repo https://github.com/yourname/red-ink --cover workspace.webp --screenshots before.png,after.png --readme README.md
+mwb preview
+```
+
+Open `mwb-preview.html` in a browser with JavaScript enabled. The preview embeds the local files, icon, fonts and Markdown renderer. It works offline without a token. It contains the original images, including any metadata, so keep it out of version control. To compare another revision, run `mwb preview --output revision.html`. Choose a new filename each time. Review the files before running `mwb publish`.
+
+- Use PNG, JPEG or WebP stills. One cover and up to six screenshots can share 3,000,000 bytes total. A file used in both places counts once. Each image can be up to 8,192 pixels per side and 16,777,216 pixels in total.
+- Use regular files in the current directory. Keep filenames to 120 ASCII letters, digits, dots, underscores or hyphens and avoid a leading dot. Subdirectories and symlinks are unsupported.
+- The site applies orientation, removes metadata and converts uploads to WebP up to 2,048 pixels per side. The preview uses original files. Publication performs the full image checks.
+- The site renders Markdown headings, links, lists, tables and fenced code. Reference a selected file with `![Before formatting](before.png)`. Other images show their alternative text. Raw HTML is displayed as text. Use a `.txt` file for a plain-text README.
+- Version 2.3.0 sends the full selection on each publish. To remove all images, remove both fields or set `"cover": ""` and `"screenshots": []`. Browser edits and older CLI versions preserve the current selection.
 
 ## Custom icons
 
@@ -107,11 +129,11 @@ Blood renders this small drawing language as SVG on the server. Each line ends w
 - `line x1 y1 x2 y2 color` connects two points.
 - `rect x y width height color` outlines a rectangle.
 
-Limit drawings to 32 shapes and 1,024 ASCII bytes. Executable Blood, raw SVG, scripts and external URLs are unsupported.
+Limit drawings to 32 shapes and 1,024 ASCII bytes. Executable Blood, raw SVG, scripts and external URLs are unsupported. Check the drawing with `mwb preview` or paste its commands under **README and custom icon** in the web editor to see it update as you type.
 
 ## Benchmarks
 
-Reinstall to get version 2.2.0. Choose a task with `mwb bench list` or [browse the boards](https://madewithblood.com/benchmarks). To compete, compile a standalone Blood function that accepts an input and returns its answer. In a fresh folder with Blood 0.0.19, clang-20 and wasm-ld-20 installed, try this example. Substitute `sum-squares` or `fibonacci` for `prime-count` to try the other tasks.
+Reinstall to get version 2.3.0. Choose a task with `mwb bench list` or [browse the boards](https://madewithblood.com/benchmarks). To compete, compile a standalone Blood function that accepts an input and returns its answer. In a fresh folder with Blood 0.0.19, clang-20 and wasm-ld-20 installed, try this example. Substitute `sum-squares` or `fibonacci` for `prime-count` to try the other tasks.
 
 ```sh
 curl -fsS https://madewithblood.com/solvers/package.blood -o package.blood

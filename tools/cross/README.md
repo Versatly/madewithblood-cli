@@ -59,7 +59,7 @@ for target in linux-x64 linux-arm64 macos-arm64 macos-x64; do
 done
 ../tools/cross/build.sh windows-x64 -o "$PWD/bin/mwb-windows-x64.exe"
 file bin/mwb-*
-cat benchmark.blood listing.blood main.blood package.blood race.blood transport.blood \
+cat benchmark.blood listing.blood main.blood package.blood preview.blood race.blood transport.blood \
   bin/mwb-{linux-arm64,linux-x64,macos-arm64,macos-x64,windows-x64.exe} \
   | sha256sum | cut -d' ' -f1 > build.sha256
 ```
