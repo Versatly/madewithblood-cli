@@ -1,5 +1,9 @@
 # Made with Blood CLI
 
+[MIT license](https://github.com/Versatly/madewithblood-cli/blob/main/LICENSE) · [Submit in your browser](https://madewithblood.com/account) · [Releases](https://github.com/Versatly/madewithblood-cli/releases)
+
+The MIT license covers this CLI and its build scripts, including the [v2.2.0 source](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0). The web service is separate. You can publish and edit listings or submit benchmark results directly from your browser without installing the CLI.
+
 Publish projects and race on [Made with Blood](https://madewithblood.com), an independent community directory. The CLI is written in Blood and uses system curl for HTTPS. The native binaries run without Node, npm or a Blood toolchain.
 
 [Read the Blood source](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0/cli) · [Review the build scripts](https://github.com/Versatly/madewithblood-cli/tree/v2.2.0/tools/cross) · [See the tests](https://github.com/Versatly/madewithblood-cli/blob/v2.2.0/cli/test.mjs)
