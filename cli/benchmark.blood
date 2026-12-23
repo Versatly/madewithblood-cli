@@ -1,0 +1,232 @@
+namespace mwb
+
+priv fn bench_help() -> str {
+    let text = "mwb bench list\nmwb bench BOARD [options] --verify FILE.wasm\nmwb bench BOARD [options] -- PROGRAM [args...]\nmwb bench BOARD [options] --ms NUMBER\n\n"
+    text.push("  mwb bench prime-count --verify solver.wasm --publish\n  mwb race prime-count --replay\n")
+    text.push("  mwb bench prime-count -- ./sieve\n  mwb bench prime-count --publish -- ./sieve\n  mwb bench my-parser --task \"Parse 1 MiB of JSON\" --ms 2.5 --publish\n\n")
+    text.push("For a verified rank, submit a Wasm module on prime-count, fibonacci or\nsum-squares. Export solve(i64) -> i64 with no imports. Limit memory to\n32 MiB. The server checks answers and times the module (up to 20 seconds).\n\n")
+    text.push("Local results are unverified. Run a trusted executable once to warm up\nand five times to measure startup and execution (60 seconds per run).\nStarter boards check stdout. Use --ms to share a single measurement.\n\n")
+    text.push("  --verify FILE    Check a Wasm file header locally (128 KiB maximum).\n                   Add --publish to upload the entire module.\n")
+    text.push("  --publish        Send the result for the project in mwb.json after login\n  --task TEXT      Describe the workload when creating a board (300 chars)\n  --machine TEXT   Hardware and OS (120 chars, defaults to OS and architecture)\n  --commit HASH    Revision tested (7–64 hex digits)\n  --notes TEXT     Build flags or reproduction steps (300 chars)\n  --proof URL      HTTPS link to logs or source (500 chars)\n\n")
+    text.push("Without --publish your results and files stay local. With --publish the CLI\nsends project slug, board, optional metadata and either the Wasm module\nor local timings and machine. It never uploads your local command.\n")
+    text
+}
+
+priv fn machine_name() -> str {
+    let os = if std.os.target() is .Windows { "Windows" } else if std.os.target() is .MacOs { "macOS" } else { "Linux" }
+    let cpu = if std.os.host_cpu() is .Aarch64 { "arm64" } else { "x64" }
+    "$os $cpu"
+}
+
+priv fn expected_answer(board: str) -> str {
+    match board {
+        "prime-count" => "664579",
+        "fibonacci" => "9227465",
+        "sum-squares" => "333333833333500000",
+        _ => "",
+    }
+}
+
+priv fn milliseconds(raw: str) -> f64 fails { Problem } {
+    let n = std.num.parse_f64(raw) ?? 0.0
+    if !(n > 0.0 && n <= 86400000.0) {
+        fail Problem { message: "Use --ms with a positive number up to 86400000." }
+    }
+    n
+}
+
+priv fn check_metadata(key: str, value: str) fails { Problem } {
+    if value == "" { fail Problem { message: "Missing value for --$key." } }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 8232 && c <= 8238) || (c >= 8294 && c <= 8297) {
+            fail Problem { message: "Use one line without control characters for --$key." }
+        }
+    }
+    if key == "ms" { let _ = milliseconds(value)? }
+    if key == "commit" {
+        let valid = value.len() >= 7 && value.len() <= 64
+        for c in lower(value).chars() {
+            if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { valid = false }
+        }
+        if !valid { fail Problem { message: "Use --commit with 7–64 hex digits." } }
+    }
+    if key == "proof" && !valid_link(value) {
+        fail Problem { message: "Use --proof with an HTTPS URL without credentials (max 500 characters)." }
+    }
+    if (key == "task" || key == "notes") && units(value) > 300 {
+        fail Problem { message: "Use up to 300 characters for --$key." }
+    }
+    if key == "machine" && units(value) > 120 {
+        fail Problem { message: "Use up to 120 characters for --machine." }
+    }
+}
+
+priv fn measure(board: str, args: Vec<str>, first: u64) -> Vec<f64> needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let expected = expected_answer(board)
+    let cmd = std.sys.command(args[first])
+    for index in first+1..args.len() { cmd.args.push(args[index].clone()) }
+    cmd.timeout_ns = 60000000000
+    if expected == "" { cmd.stdout = .Null }
+    cmd.stderr = .Inherit
+    // Keep MWB_TOKEN out of the benchmark environment, including CI runs.
+    let env = Vec.new<str>()
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if key == "" || lower(key) == "mwb_token" { continue }
+        let val = entry.value.to_str() ?? ""
+        env.push("$key=$val")
+    }
+    cmd.env = .Some(env)
+    let samples = Vec.new<f64>()
+    out("Warming up…\n")?
+    for i in 0..6 {
+        let start = std.sys.Clock.now()
+        let result = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { fail Problem { message: "Benchmark timed out after 60 seconds." } }
+                fail Problem { message: "Cannot run the benchmark. Check the executable and permissions." }
+            }
+        }
+        let elapsed = std.sys.Clock.now() - start
+        if result.timed_out { fail Problem { message: "Benchmark timed out after 60 seconds." } }
+        if result.status != (std.sys.Exit.Code { code: 0 }) {
+            fail Problem { message: "Benchmark exited unsuccessfully. No result sent." }
+        }
+        if expected != "" && result.stdout.trim() != expected {
+            fail Problem { message: "Expected only $expected on stdout for $board. No result sent." }
+        }
+        if i > 0 {
+            if elapsed == 0 { fail Problem { message: "Clock resolution too low to time this command." } }
+            let ms = elapsed.to_f64() / 1000000.0
+            samples.push(ms)
+            out("  $i/5  $ms ms\n")?
+        }
+    }
+    samples
+}
+
+priv fn solver(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    if !lower(path).ends_with(".wasm") { fail Problem { message: "Use --verify with a .wasm file." } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 131072) catch {
+        std.sys.IoError { .. } => fail Problem { message: "Cannot read Wasm file. Choose a regular file of at most 128 KiB." }
+    }
+    let header = "\0asm\x01\0\0\0"
+    if bytes.len() <= header.len() { fail Problem { message: "Expected a nonempty WebAssembly module." } }
+    for i in 0..header.len() {
+        if bytes.view_of()[i] != header.byte(i) { fail Problem { message: "Invalid WebAssembly v1 header." } }
+    }
+    std.enc.hex_str(bytes)
+}
+
+priv fn bench(args: Vec<str>) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if args.len() < 2 || args[1] == "-h" || args[1] == "--help" { return out(bench_help())? }
+    let board = args[1]
+    if board == "list" {
+        if args.len() != 2 { fail Problem { message: "Usage: mwb bench list" } }
+        let origin = origin_for(std.sys.Env.var("MWB_URL") ?? "")?
+        let result = checked_response(exchange("$origin/api/benchmarks", "")?)?
+        let text = response_field(result, "text")
+        if text == "" { fail Problem { message: "Missing board list in response." } }
+        return out("$text\n")?
+    }
+    if board == "" || board != slugify(board) {
+        fail Problem { message: "Use lowercase letters, digits and single hyphens in the board name (max 64)." }
+    }
+    if board == "sum-of-squares" { fail Problem { message: "Use sum-squares for the Sum of squares board." } }
+    let values = Map.new<str,str>()
+    let publish = false
+    let i: u64 = 2
+    while i < args.len() {
+        let raw = args[i]
+        i += 1
+        if raw == "--" {
+            if i == args.len() { fail Problem { message: "Expected a program after --." } }
+            break
+        }
+        if raw == "--publish" { publish = true; continue }
+        let at = raw.find("=") ?? raw.len()
+        if at < 3 || !raw.starts_with("--") { fail Problem { message: "Use -- before the program." } }
+        let key = raw[2..at].clone()
+        let valid = false
+        for flag in ["machine", "ms", "task", "commit", "notes", "proof", "verify"] {
+            if flag == key { valid = true }
+        }
+        if !valid { fail Problem { message: "Unknown benchmark flag --$key." } }
+        let value = if at < raw.len() { raw[at+1..raw.len()].trim().clone() } else {
+            if i >= args.len() || args[i].starts_with("--") { fail Problem { message: "Missing value for --$key." } }
+            i += 1
+            args[i-1].trim().clone()
+        }
+        check_metadata(key, value)?
+        if values.contains(key) { fail Problem { message: "Pass --$key only once." } }
+        let _ = values.insert(key, value)
+    }
+    let manual = values.lookup("ms") ?? ""
+    let file = values.lookup("verify") ?? ""
+    let wasm = ""
+    if file != "" {
+        if manual != "" || i < args.len() || values.contains("machine") || values.contains("task") {
+            fail Problem { message: "Use --verify without a program, --ms, --machine or --task." }
+        }
+        if expected_answer(board) == "" { fail Problem { message: "Verification is available on starter boards only." } }
+        wasm = solver(file)?
+        out("$board · ${wasm.len() / 2} bytes · WebAssembly v1 header checked\n")?
+        if !publish { return out("Preview only. Add --publish to upload the module for server checks and timing.\n")? }
+    } else if (manual == "") == (i == args.len()) {
+        fail Problem { message: "Choose one of --verify FILE, --ms NUMBER or -- PROGRAM [args...]." }
+    }
+    let machine = values.lookup("machine") ?? machine_name()
+    let slug = ""
+    let token = ""
+    let origin = ""
+    if publish {
+        origin = origin_for(std.sys.Env.var("MWB_URL") ?? "")?
+        if !std.sys.Fs.exists("mwb.json")? { fail Problem { message: "Run --publish from your project directory with mwb.json." } }
+        slug = response_field(read_file("mwb.json", 65536)?, "slug")
+        if slug == "" || slug != slugify(slug) { fail Problem { message: "Expected a valid slug in mwb.json." } }
+        token = site_token(origin)?
+    }
+    let json = "{\"slug\":"
+    json.push(std.json.encode(slug))
+    json.push(",\"board\":")
+    json.push(std.json.encode(board))
+    if wasm != "" {
+        json.push(",\"wasm\":\"$wasm\"")
+        out("Uploading module for verification. Allow up to 20 seconds.\n")?
+    } else {
+        let samples: Vec<f64> = if manual == "" { measure(board, args, i)? } else { [milliseconds(manual)?] }
+        let ordered = samples.clone()
+        ordered.sort()
+        let score = ordered[ordered.len()/2]
+        let mode = if manual == "" { "median" } else { "manual, unranked" }
+        out("$board · $score ms ($mode) · $machine · unverified\n")?
+        if !publish {
+            if manual != "" { return out("Preview only. Add --publish to share this result.\n")? }
+            return out("Preview only. Add --publish before -- to share a new run.\n")?
+        }
+        json.push(",\"samples\":")
+        json.push(std.json.encode(samples))
+        json.push(",\"machine\":")
+        json.push(std.json.encode(machine))
+    }
+    for key in ["task", "commit", "notes", "proof"] {
+        if values.lookup(key) is .Some(value) {
+            json.push(",\"$key\":")
+            json.push(std.json.encode(value))
+        }
+    }
+    json.push("}")
+    let result = request("$origin/api/benchmarks", token, json)?
+    let url = response_field(result, "url")
+    if url == "" { fail Problem { message: "Missing benchmark URL in response." } }
+    let message = response_field(result, "message")
+    out("$message\n$url\n")?
+}
+
+test "manual measurements must be positive, finite and at most a day" {
+    assert milliseconds("0.0025")? == 0.0025
+    assert milliseconds("86400000")? == 86400000.0
+    for bad in ["", "1ms", "0", "nan", "inf", "-1", "86400001"] {
+        assert (milliseconds(bad) ?? -1.0) == -1.0
+    }
+}

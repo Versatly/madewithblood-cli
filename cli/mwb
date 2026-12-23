@@ -1,0 +1,21 @@
+#!/bin/sh
+# Compatibility entry point for global npm installs. No JS runtime.
+set -eu
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) target=linux-x64 ;;
+  Linux-aarch64|Linux-arm64) target=linux-arm64 ;;
+  Darwin-arm64) target=macos-arm64 ;;
+  Darwin-x86_64) target=macos-x64 ;;
+  *) echo "No mwb binary available for $(uname -s) $(uname -m)." >&2; exit 1 ;;
+esac
+src=$0
+while [ -L "$src" ]; do
+  link=$(readlink "$src")
+  case "$link" in
+    /*) src=$link ;;
+    *) src=$(dirname "$src")/$link ;;
+  esac
+done
+bin=$(dirname "$src")/bin/mwb-$target
+[ -x "$bin" ] || chmod +x "$bin"
+exec "$bin" "$@"

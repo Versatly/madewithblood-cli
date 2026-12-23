@@ -1,0 +1,10 @@
+{
+  "name": "madewithblood-cli",
+  "version": "2.2.0",
+  "private": true,
+  "description": "Publish a Blood project to the Made with Blood community directory",
+  "type": "module",
+  "bin": { "mwb": "mwb" },
+  "files": ["mwb", "bin/", "SHA256SUMS"],
+  "scripts": { "test": "node --test test.mjs" }
+}

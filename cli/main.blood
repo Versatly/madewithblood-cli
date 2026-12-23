@@ -1,0 +1,169 @@
+namespace mwb
+
+priv fn help() -> str {
+    "Made with Blood · native CLI 2.2.0\n\n  mwb login [--stdin]   Authenticate with a Made with Blood token\n  mwb init              Create mwb.json without overwriting a listing\n  mwb publish           Publish or replace this listing\n  mwb bench --help      Time a program or submit Wasm for verification\n  mwb race BOARD        See verified results. Add --replay to animate\n  mwb logout            Remove your local token\n\nmwb init --name NAME --description TEXT --repo URL [--slug ID]\n         [--demo URL] [--tags cli,tools] [--readme README.md] [--icon icon.mwb]\n"
+}
+
+priv fn out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+}
+
+priv fn line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let text = std.bytes.Bytes.new()
+    while text.len() < 8192 {
+        let piece = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in_max(mut piece, 1)? == 0 { break }
+        let c = piece.view_of()[0]
+        if c == 13 || c == 10 { break }
+        if c == 3 || c == 4 { fail Problem { message: "Cancelled." } }
+        if c == 127 || c == 8 {
+            if text.len() > 0 {
+                let old = text.to_str() ?? ""
+                text.clear()
+                if old.len() > 0 { text.push_str(old[0..old.floor_char_boundary(old.len()-1)]) }
+            }
+        } else { text.push_bytes(piece) }
+    }
+    let s = text.to_str() ?? ""
+    s.trim().clone()
+}
+
+priv fn secret() -> str needs { std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError, Problem } {
+    let fd = std.os.from_raw(0)
+    let mode = std.sys.Tty.raw_mode(fd) catch {
+        std.sys.IoError { .. } => {
+            let _ = std.os.into_raw(move fd)
+            fail Problem { message: "No interactive terminal. Pipe a site token into mwb login --stdin." }
+        }
+    }
+    let token = line() ?? ""
+    let restored = try std.sys.Tty.restore(fd, mode)
+    let _ = std.os.into_raw(move fd)
+    if restored.is_err() { fail Problem { message: "Could not restore terminal." } }
+    out("\n")?
+    token
+}
+
+priv fn option(values: Map<str,str>, key: str, fallback: str, interactive: bool) -> str needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let value = values.lookup(key) ?? ""
+    if interactive {
+        let hint = if fallback == "" { "" } else { " [$fallback]" }
+        out("$key$hint: ")?
+        value = line()?
+    }
+    if value.trim() == "" { fallback.clone() } else { value.trim().clone() }
+}
+
+priv fn init(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let values = Map.new<str,str>()
+    let i: u64 = 1
+    while i < args.len() {
+        let raw = args[i]
+        let at = raw.find("=") ?? raw.len()
+        if !raw.starts_with("--") || at < 3 { fail Problem { message: "Expected --flag value." } }
+        let key = raw[2..at].clone()
+        let supported = false
+        for flag in ["slug","name","description","repo","demo","tags","readme","icon"] {
+            if flag == key { supported = true }
+        }
+        if !supported {
+            fail Problem { message: "Unknown flag --$key" }
+        }
+        i += 1
+        let val = if at < raw.len() { raw[at+1..raw.len()].clone() } else {
+            if i >= args.len() || args[i].starts_with("--") { fail Problem { message: "Missing value for --$key." } }
+            i += 1
+            args[i-1].clone()
+        }
+        let _ = values.insert(key, val)
+    }
+    let interactive = args.len() == 1 && std.sys.Stdio.is_tty(0)
+    let dirs = std.sys.Fs.resolve(".")?.replace("\\", "/").split("/")
+    let name = option(values,"name",dirs[dirs.len()-1],interactive)?
+    let slug = option(values,"slug",slugify(name),interactive)?
+    let description = option(values,"description","",interactive)?
+    let repo = option(values,"repo","",interactive)?
+    let demo = option(values,"demo","",interactive)?
+    let raw_tags = option(values,"tags","",interactive)?
+    let readme = option(values,"readme","",interactive)?
+    let icon = option(values,"icon","",interactive)?
+    let tags = Vec.new<str>()
+    for tag in raw_tags.split(",") {
+        if tag.trim() != "" { tags.push(lower(tag.trim())) }
+    }
+    let listing = Listing { slug, name, description, repo, demo, tags, readme, icon }
+    validate(listing)?
+    let text = std.json.encode_pretty(listing)
+    new_file("mwb.json", "$text\n")?
+    out("Review mwb.json and the selected public files, then run mwb publish.\n")?
+}
+
+priv fn browser(url: str) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("xdg-open")
+    if std.os.target() is .MacOs { cmd.program = "open" }
+    if std.os.target() is .Windows {
+        cmd.program = "rundll32.exe"
+        cmd.args.push("url.dll,FileProtocolHandler")
+    }
+    cmd.args.push(url.clone())
+    cmd.timeout_ns = 3000000000
+    if (try std.sys.Process.run_status(cmd)).is_err() {
+        std.sys.Stdio.eprintln("Open the link above manually.")
+    }
+}
+
+priv fn run() needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let args = std.os.args()
+    if args.len() == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" { return out(help())? }
+    let op = args[0]
+    if op == "init" { return init(args)? }
+    if op == "bench" { return bench(args)? }
+    if op == "race" { return race(args)? }
+    if op == "pulse" { return out("   __/\\__    __/\\__    __/\\__\n  72 bpm · still compiling\n")? }
+    let piped = op == "login" && args.len() == 2 && args[1] == "--stdin"
+    if (!piped && args.len() != 1) || (op != "login" && op != "logout" && op != "publish") { fail Problem { message: help() } }
+    let origin = origin_for(std.sys.Env.var("MWB_URL") ?? "")?
+    if op == "publish" {
+        let json = payload()?
+        let token = site_token(origin)?
+        let result = request("$origin/api/projects",token,json)?
+        let url = response_field(result, "url")
+        if url == "" { fail Problem { message: "Missing project URL in publish response." } }
+        out("Published $url\n")?
+        let profile = response_field(result, "profile")
+        if profile != "" { out("Profile $profile\n")? }
+        return
+    }
+    let file = token_path(origin)?
+    if op == "logout" {
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        return out("Removed local credentials. Revoke the token at $origin/account\n")?
+    }
+    if !piped {
+        if !std.sys.Stdio.is_tty(0) { fail Problem { message: "Use mwb login --stdin to pipe a token." } }
+        out("Sign in with GitHub and generate a CLI token at $origin/account\n")?
+        browser("$origin/account")
+        out("Paste the Made with Blood token (hidden): ")?
+    }
+    let token = if piped { line()? } else { secret()? }
+    let result = request("$origin/api/me",token,"")?
+    let login = response_field(result,"login")
+    if login == "" { fail Problem { message: "Missing GitHub login in account response." } }
+    store(file,token)?
+    out("Signed in as @$login\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    run() catch {
+        Problem { message } => {
+            std.sys.Stdio.eprintln("mwb: $message")
+            return 1
+        }
+        std.sys.IoError { kind, path } => {
+            if kind is .Exists { std.sys.Stdio.eprintln("mwb: EEXIST — $path already exists.") }
+            else { std.sys.Stdio.eprintln("mwb: cannot access $path. Check files, permissions and curl.") }
+            return 1
+        }
+    }
+    0
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "mwb"
+    version: "2.2.0"
+    entry: "mwb.main"
+}

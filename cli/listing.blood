@@ -1,0 +1,152 @@
+namespace mwb
+
+priv struct Problem { message: str }
+
+@derive(std.Json)
+priv struct Listing {
+    slug: str,
+    name: str,
+    description: str,
+    repo: str,
+    demo: str = "",
+    tags: Vec<str> = [],
+    readme: str = "",
+    icon: str = "",
+}
+
+priv fn lower(s: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        bytes.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    bytes.to_str() ?? s.clone()
+}
+
+priv fn slugify(name: str) -> str {
+    let s = lower(name)
+    let bytes = std.bytes.Bytes.new()
+    let dash = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+            if dash && bytes.len() > 0 {
+                if bytes.len() >= 63 { break }
+                bytes.push_byte(45)
+            }
+            bytes.push_byte(c)
+            dash = false
+            if bytes.len() >= 64 { break }
+        } else { dash = true }
+    }
+    bytes.to_str() ?? ""
+}
+
+// Same units as the public API, including non-BMP README text.
+priv fn units(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        n += 1
+        if c > 65535 { n += 1 }
+    }
+    n
+}
+
+priv fn valid_link(value: str) -> bool {
+    if !value.starts_with("https://") || units(value) > 500 || value.contains("\\") { return false }
+    if value.len() <= 8 || value.byte(8) == 58 { return false }
+    for i in 8..value.len() {
+        let b = value.byte(i)
+        if b == 64 { return false }
+        if b == 47 || b == 63 || b == 35 {
+            if i == 8 { return false }
+            break
+        }
+    }
+    for c in value.chars() { if c <= 32 || c == 127 { return false } }
+    true
+}
+
+priv fn validate(data: Listing) fails { Problem } {
+    if data.slug == "" || data.slug != slugify(data.slug) {
+        fail Problem { message: "Use lowercase letters, digits and single hyphens in slug (max 64)." }
+    }
+    if data.name.trim() == "" || units(data.name) > 80 {
+        fail Problem { message: "name is required (max 80 characters)." }
+    }
+    if data.description.trim() == "" || units(data.description) > 300 {
+        fail Problem { message: "description is required (max 300 characters)." }
+    }
+    if !valid_link(data.repo) || (data.demo != "" && !valid_link(data.demo)) {
+        fail Problem { message: "Use HTTPS URLs without credentials for repo and demo." }
+    }
+    if data.tags.len() > 8 { fail Problem { message: "Choose up to eight tags." } }
+    for tag in data.tags {
+        if tag == "" || tag.len() > 24 || tag != slugify(tag) {
+            fail Problem { message: "Tags must use lowercase letters, digits and single hyphens (max 24)." }
+        }
+    }
+    if data.icon != "" {
+        let file = data.icon
+        if file.contains("/") || file.contains("\\") || file.contains(":") || file.contains("\0") || !file.ends_with(".mwb") {
+            fail Problem { message: "Choose a local .mwb icon filename." }
+        }
+    }
+    if data.readme != "" {
+        let file = lower(data.readme)
+        let valid = file.ends_with(".md") || file.ends_with(".markdown") || file.ends_with(".txt")
+        for c in file.chars() {
+            if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95) { valid = false }
+        }
+        if !valid || file == ".md" || file == ".txt" || file == ".markdown" {
+            fail Problem { message: "Use a Markdown or text filename in the current directory for readme." }
+        }
+    }
+}
+
+priv fn read_file(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
+    bytes.to_str() catch { std.Malformed { .. } => fail Problem { message: "$path must be UTF-8." } }
+}
+
+priv fn payload() -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let text = read_file("mwb.json", 65536)?
+    let data: Listing = std.json.decode<Listing>(text) catch {
+        std.json.Bad { .. } => fail Problem { message: "Invalid mwb.json. Check the required fields and their types." }
+    }
+    validate(data)?
+    let json = "{\"slug\":"
+    json.push(std.json.encode(data.slug))
+    json.push(",\"name\":")
+    json.push(std.json.encode(data.name))
+    json.push(",\"description\":")
+    json.push(std.json.encode(data.description))
+    json.push(",\"repo\":")
+    json.push(std.json.encode(data.repo))
+    json.push(",\"tags\":")
+    json.push(std.json.encode(data.tags))
+    if data.demo != "" {
+        json.push(",\"demo\":")
+        json.push(std.json.encode(data.demo))
+    }
+    if data.readme != "" {
+        let contents = read_file(data.readme, 256000)?
+        if units(contents) > 64000 { fail Problem { message: "README exceeds 64,000 characters." } }
+        json.push(",\"readme\":")
+        json.push(std.json.encode(contents))
+    }
+    if data.icon != "" {
+        let drawing = read_file(data.icon, 1024)?
+        json.push(",\"icon\":")
+        json.push(std.json.encode(drawing))
+    }
+    json.push("}")
+    json
+}
+
+test "slug and validation" {
+    assert slugify(" Big  Tool! ") == "big-tool"
+    assert valid_link("https://example.org/tool")
+    assert !valid_link("https://secret@example.org/tool")
+    assert units("🐈") == 2
+}

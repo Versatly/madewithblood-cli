@@ -1,0 +1,4 @@
+cli/.blood/
+cli/bin/
+cli/mwb-dev*
+.env*

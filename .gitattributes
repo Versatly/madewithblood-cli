@@ -1,0 +1,4 @@
+*.blood text eol=lf
+*.sh text eol=lf
+cli/mwb text eol=lf
+SHA256SUMS text eol=lf
